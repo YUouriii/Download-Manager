@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Tauri/Rust build outputs
+src-tauri/target/
+
+# Build outputs (optional: uncomment if you don't want to commit installers/exe)
+# dist/
+
+# Env/files
+.env
+*.log
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Temp
+*.tmp
+*.swp

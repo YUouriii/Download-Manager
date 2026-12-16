@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DM - Download Manager</title>
+    <script src="bridge.js"></script>
+    <script type="module" src="/main.js" defer></script>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="logo">DM</div>
+          <div>
+            <h1>Download Manager</h1>
+            <p class="subtitle">segmented - queued - resumable</p>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span id="stat-active" class="stat-value">0</span><span class="stat-label">Active</span></div>
+          <div class="stat"><span id="stat-queued" class="stat-value">0</span><span class="stat-label">Queued</span></div>
+          <div class="stat"><span id="stat-speed" class="stat-value">0 B/s</span><span class="stat-label">Speed</span></div>
+        </div>
+        <button id="ext-btn" class="btn soft" type="button" title="Add the browser extension to Brave, Chrome, Edge or Firefox">Add to browser</button>
+        <button id="settings-btn" class="btn ghost" type="button">Settings</button>
+      </header>
+
+      <section class="panel add-panel">
+        <div class="add-row">
+          <input id="url-input" type="text" placeholder="Paste a URL or several (one per line)..." autocomplete="off" spellcheck="false" />
+          <button id="add-btn" class="btn primary" type="button">Add</button>
+          <button id="add-queue-btn" class="btn soft" type="button" title="Add to queue without starting now">Add to queue</button>
+        </div>
+        <div class="add-row sub-row">
+          <span class="field-label">Save to</span>
+          <div class="folder-field">
+            <input id="folder-input" type="text" placeholder="Default folder" autocomplete="off" spellcheck="false" />
+            <button id="browse-btn" class="btn ghost" type="button" title="Choose download folder">Browse</button>
+          </div>
+          <button id="start-queue" class="btn soft" type="button">Start queue</button>
+        </div>
+      </section>
+
+      <div id="list" class="list"></div>
+
+      <div id="empty" class="empty">
+        <div class="empty-badge">DM</div>
+        <div class="empty-title">No downloads yet</div>
+        <div class="empty-sub">Paste a link above and press Add. Downloads you click in your browser (with the DM extension) show up here automatically.</div>
+      </div>
+
+      <div id="toast" class="toast"></div>
+
+      <div id="settings-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-label="Settings">
+          <div class="modal-head">
+            <h2>Settings</h2>
+            <button id="settings-close" class="btn ghost small" type="button">Close</button>
+          </div>
+          <div class="modal-body">
+            <div class="setting-row">
+              <div class="setting-text">
+                <div class="setting-title">Max simultaneous transfers</div>
+                <div class="setting-desc">Total number of active segments across all downloads.</div>
+              </div>
+              <input id="set-maxtrans" type="number" min="1" max="64" value="8" />
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <div class="setting-title">Segments per file</div>
+                <div class="setting-desc">Each file is split into this many parallel parts (1-32) when the server supports it.</div>
+              </div>
+              <input id="set-seg" type="number" min="1" max="32" value="6" />
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <div class="setting-title">Speed limit (MB/s)</div>
+                <div class="setting-desc">0 means unlimited.</div>
+              </div>
+              <input id="set-speed" type="number" min="0" step="0.1" value="0" />
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <div class="setting-title">Default download folder</div>
+                <div class="setting-desc">Leave empty to use your system Downloads folder.</div>
+              </div>
+              <div class="folder-field small">
+                <input id="set-folder" type="text" placeholder="System Downloads folder" autocomplete="off" spellcheck="false" />
+                <button id="set-browse" class="btn ghost" type="button">Browse</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <div class="setting-title">Auto-start new downloads</div>
+                <div class="setting-desc">Begin downloading as soon as a file is added (respects Max transfers).</div>
+              </div>
+              <label class="switch"><input id="set-autostart" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button id="settings-reset" class="btn ghost" type="button">Reset defaults</button>
+            <button id="settings-save" class="btn primary" type="button">Save settings</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

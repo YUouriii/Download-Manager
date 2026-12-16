@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Add DM to your browser</title>
+    <style>
+      :root {
+        --bg: #0b0f14; --panel: #151b23; --panel-2: #1b2330; --border: #28313d;
+        --text: #e6edf3; --muted: #8b98a9; --accent: #4c8dff; --accent-2: #6ea8ff;
+        --green: #3fb950; --red: #f85149; --yellow: #d29922;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; min-height: 100vh; font-family: Inter, "Segoe UI", Avenir, Helvetica, Arial, sans-serif;
+        background: radial-gradient(1100px 480px at 50% -200px, #16233a 0%, var(--bg) 62%);
+        color: var(--text); font-size: 14px; padding: 26px 16px 60px;
+      }
+      .wrap { max-width: 720px; margin: 0 auto; }
+      .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+      .logo {
+        width: 44px; height: 44px; border-radius: 12px; display: flex; align-items: center; justify-content: center;
+        font-weight: 800; color: #fff; background: linear-gradient(135deg, #4c8dff, #7b5cff);
+        box-shadow: 0 6px 18px rgba(76, 141, 255, 0.35);
+      }
+      h1 { margin: 0; font-size: 20px; }
+      .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+      .pill {
+        margin-left: auto; display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px;
+        border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--border);
+        background: var(--panel); color: var(--muted); white-space: nowrap;
+      }
+      .pill .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+      .pill.on { color: var(--green); border-color: rgba(63, 185, 80, 0.5); background: rgba(63, 185, 80, 0.1); }
+      .pill.on .dot { background: var(--green); box-shadow: 0 0 9px rgba(63, 185, 80, 0.7); }
+      .pill.off { color: var(--red); border-color: rgba(248, 81, 73, 0.45); background: rgba(248, 81, 73, 0.08); }
+      .pill.off .dot { background: var(--red); }
+
+      .card {
+        background: linear-gradient(180deg, #161d27, #121821); border: 1px solid var(--border);
+        border-radius: 14px; padding: 18px; margin-bottom: 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      }
+      .card h2 { margin: 0 0 4px; font-size: 16px; }
+      .card p.lead { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+
+      .step { display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid #1f2733; }
+      .step:first-of-type { border-top: none; padding-top: 2px; }
+      .num {
+        flex: none; width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+        font-weight: 700; font-size: 12px; color: var(--accent-2); background: rgba(76, 141, 255, 0.12);
+        border: 1px solid rgba(76, 141, 255, 0.35);
+      }
+      .step-body { flex: 1; min-width: 0; }
+      .step-title { font-weight: 600; margin-bottom: 6px; }
+      .step-desc { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+      .code-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+      code {
+        flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+        background: #0e131a; color: #cfe0ff; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      button, a.btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 13px; border-radius: 8px;
+        border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font: inherit; font-weight: 600;
+        font-size: 13px; cursor: pointer; text-decoration: none; white-space: nowrap; transition: border-color 0.15s, color 0.15s, background 0.15s, filter 0.15s;
+      }
+      button:hover, a.btn:hover { border-color: var(--accent); color: var(--accent-2); }
+      button.primary, a.btn.primary {
+        background: linear-gradient(180deg, #5b97ff, #3f7df0); border-color: transparent; color: #fff;
+        box-shadow: 0 4px 14px rgba(76, 141, 255, 0.3); padding: 11px 18px; font-size: 14px;
+      }
+      button.primary:hover, a.btn.primary:hover { filter: brightness(1.08); color: #fff; }
+      button.copied { border-color: var(--green); color: var(--green); }
+
+      .ok-card { border-color: rgba(63, 185, 80, 0.5); background: linear-gradient(180deg, rgba(46, 160, 67, 0.14), rgba(46, 160, 67, 0.04)); }
+      .ok-card h2 { color: #7ee08a; }
+      .ok-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+      .hint { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 12px 0 0; }
+      .hidden { display: none !important; }
+      .footer { color: #6b7889; font-size: 12px; text-align: center; margin-top: 8px; line-height: 1.5; }
+      kbd {
+        background: #0e131a; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px;
+        padding: 1px 6px; font-size: 11.5px; font-family: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="brand">
+        <div class="logo">DM</div>
+        <div>
+          <h1>Add DM to <span id="browser-name">your browser</span></h1>
+          <div class="sub">Every download you click goes straight to DM instead of the browser.</div>
+        </div>
+        <div id="pill" class="pill"><span class="dot"></span><span id="pill-text">Checking...</span></div>
+      </div>
+
+      <div id="connected-card" class="card ok-card hidden">
+        <h2>Extension is connected</h2>
+        <p class="lead">DM is already receiving downloads from this browser. Nothing else to install — just click a download link and it shows up in DM.</p>
+        <div class="ok-actions">
+          <a class="btn primary" href="https://proof.ovh.net/files/1Mb.dat">Test: download a 1 MB file</a>
+        </div>
+        <p class="hint">The test link opens the file directly; DM should grab it and it will appear in the DM window within a second. If the browser downloads it instead, check that DM is running and that the extension is turned on.</p>
+      </div>
+
+      <div id="install-card" class="card">
+        <h2>Install the extension in <span id="browser-name-2">your browser</span></h2>
+        <p class="lead">Takes about 20 seconds. You only have to do this once.</p>
+
+        <div class="step">
+          <div class="num">1</div>
+          <div class="step-body">
+            <div class="step-title">Open the extensions page</div>
+            <div class="step-desc">Open a new tab, paste this address in the address bar and press <kbd>Enter</kbd>:</div>
+            <div class="code-row">
+              <code id="ext-url">brave://extensions</code>
+              <button id="copy-url" type="button">Copy address</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="step" id="devmode-step">
+          <div class="num">2</div>
+          <div class="step-body">
+            <div class="step-title">Turn on Developer mode</div>
+            <div class="step-desc">The toggle is in the <b>top-right corner</b> of the extensions page.</div>
+          </div>
+        </div>
+
+        <div class="step">
+          <div class="num" id="last-num">3</div>
+          <div class="step-body">
+            <div class="step-title" id="load-title">Click "Load unpacked" and pick the extension folder</div>
+            <div class="step-desc" id="load-desc">Click <b>Load unpacked</b> (top-left), then paste this folder path into the folder dialog, press <kbd>Enter</kbd>, and click <b>Select folder</b>:</div>
+            <div class="code-row">
+              <code id="ext-dir">...</code>
+              <button id="copy-dir" type="button">Copy folder path</button>
+            </div>
+          </div>
+        </div>
+
+        <p class="hint" id="reload-hint">Already added it before? On the extensions page click the <b>reload</b> icon (↻) on the DM card to get this version. This page turns green as soon as DM hears from the extension.</p>
+      </div>
+
+      <div class="footer">The DM app must be running for the extension to catch downloads. If DM is closed, downloads stay in the browser.</div>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      let info = { name: 'your browser', url: 'chrome://extensions', chromium: true };
+
+      function detectBrowser() {
+        const ua = navigator.userAgent;
+        if (navigator.brave && typeof navigator.brave.isBrave === 'function') {
+          return { name: 'Brave', url: 'brave://extensions', chromium: true };
+        }
+        if (/Edg\//.test(ua)) return { name: 'Edge', url: 'edge://extensions', chromium: true };
+        if (/OPR\//.test(ua)) return { name: 'Opera', url: 'opera://extensions', chromium: true };
+        if (/Vivaldi\//.test(ua)) return { name: 'Vivaldi', url: 'vivaldi://extensions', chromium: true };
+        if (/Firefox\//.test(ua)) return { name: 'Firefox', url: 'about:debugging#/runtime/this-firefox', chromium: false };
+        if (/Chrome\//.test(ua)) return { name: 'Chrome', url: 'chrome://extensions', chromium: true };
+        return { name: 'your browser', url: 'chrome://extensions', chromium: true };
+      }
+
+      function applyBrowser(info) {
+        $('browser-name').textContent = info.name;
+        $('browser-name-2').textContent = info.name;
+        $('ext-url').textContent = info.url;
+        if (!info.chromium) {
+          $('devmode-step').classList.add('hidden');
+          $('last-num').textContent = '2';
+          $('load-title').textContent = 'Click "Load Temporary Add-on" and pick manifest.json';
+          $('load-desc').innerHTML = 'On the debugging page click <b>Load Temporary Add-on</b>, then choose <b>manifest.json</b> inside this folder:';
+          $('reload-hint').textContent = 'Firefox removes temporary add-ons when it restarts. For a permanent install, ask DM to build the Firefox package.';
+        }
+      }
+
+      async function copyText(text, btn, label) {
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch (e) {
+          const ta = document.createElement('textarea');
+          ta.value = text; document.body.appendChild(ta); ta.select();
+          try { document.execCommand('copy'); } catch (e2) {}
+          ta.remove();
+        }
+        btn.textContent = label || 'Copied!';
+        btn.classList.add('copied');
+        setTimeout(() => { btn.classList.remove('copied'); btn.textContent = btn.dataset.label; }, 1600);
+      }
+
+      const day = 7 * 24 * 3600 * 1000;
+      async function poll() {
+        let h = null;
+        try {
+          const res = await fetch('/health', { cache: 'no-store' });
+          h = await res.json();
+        } catch (e) {
+          $('pill').className = 'pill off';
+          $('pill-text').textContent = 'DM not reachable';
+          return;
+        }
+        if (h.extensionDir) $('ext-dir').textContent = h.extensionDir;
+        if (h.extensionDir) $('ext-dir').title = h.extensionDir;
+        const connected = !!(h.extension && typeof h.extension.seenAgoMs === 'number' && h.extension.seenAgoMs < day);
+        $('pill').className = 'pill ' + (connected ? 'on' : 'off');
+        $('pill-text').textContent = connected ? 'Extension connected' : 'Extension not connected yet';
+        $('connected-card').classList.toggle('hidden', !connected);
+        $('install-card').classList.toggle('hidden', connected);
+      }
+
+      (async () => {
+        info = detectBrowser();
+        if (navigator.brave && typeof navigator.brave.isBrave === 'function') {
+          try { if (await navigator.brave.isBrave()) info = { name: 'Brave', url: 'brave://extensions', chromium: true }; } catch (e) {}
+        }
+        applyBrowser(info);
+        for (const [id, get] of [['copy-url', () => info.url], ['copy-dir', () => $('ext-dir').textContent]]) {
+          const btn = $(id);
+          btn.dataset.label = btn.textContent;
+          btn.addEventListener('click', () => copyText(get(), btn));
+        }
+        poll();
+        setInterval(poll, 2000);
+      })();
+    </script>
+  </body>
+</html>
