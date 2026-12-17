@@ -1,6 +1,6 @@
 [package]
 name = "dm"
-version = "0.1.0"
+version = "0.2.0"
 description = "DM - a fast, queued, resumable download manager"
 authors = ["you"]
 edition = "2024"

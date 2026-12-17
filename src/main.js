@@ -7,14 +7,22 @@ const invoke = tauriApi ? tauriApi.invoke : async () => {
 const LS_ITEMS = 'dm.items.v1';
 const LS_SETTINGS = 'dm.settings.v1';
 const BRIDGE_URL = 'http://127.0.0.1:8910';
-const DEFAULT_SETTINGS = { maxTransfers: 8, defaultSegCount: 6, speedLimit: 0, folder: '', autoStart: true };
+const DEFAULT_SETTINGS = {
+  maxTransfers: 1,
+  defaultSegCount: 6,
+  speedLimit: 0,
+  folder: '',
+  autoStart: true,
+  checkUpdates: true,
+  autoUpdate: false,
+};
 
 let settings = loadSettings();
 let items = [];
 let tasks = new Map(); // taskId -> {itemId, segIndex, filePath, end, base}
 let activeCount = 0;
 let defaultFolder = '';
-let queueStarted = false;
+// queue auto-continues by default
 
 // ---------- settings ----------
 function loadSettings() {
@@ -25,7 +33,7 @@ function loadSettings() {
     raw = null;
   }
   const s = Object.assign({}, DEFAULT_SETTINGS, raw || {});
-  s.maxTransfers = clampInt(s.maxTransfers, 1, 64, 8);
+  s.maxTransfers = clampInt(s.maxTransfers, 1, 64, 1);
   s.defaultSegCount = clampInt(s.defaultSegCount, 1, 32, 6);
   s.speedLimit = Math.max(0, Number(s.speedLimit) || 0);
   s.folder = typeof s.folder === 'string' ? s.folder : '';
@@ -51,7 +59,10 @@ function effectiveDefaultFolder() {
 
 function refreshFolderPlaceholder() {
   const inp = document.getElementById('folder-input');
-  if (inp) inp.placeholder = 'Default: ' + (effectiveDefaultFolder() || 'Downloads');
+  if (inp) {
+    inp.placeholder = 'Default: ' + (defaultFolder || 'Downloads');
+    if (!inp.dataset.useredited) inp.value = settings.folder || '';
+  }
 }
 
 // ---------- small helpers ----------
@@ -123,6 +134,7 @@ function makeItem(url, folder) {
     paused: false,
     segments: [],
     error: null,
+    scheduledAt: null,
     createdAt: Date.now(),
     _lastReceived: 0,
     _lastTime: 0,
@@ -143,6 +155,7 @@ function persistItem(it) {
     rangeOk: it.rangeOk,
     segCount: it.segCount,
     state: it.state,
+    scheduledAt: it.scheduledAt || null,
     waitForQueue: !!it.waitForQueue,
     segments: it.segments.map((s) => ({ start: s.start, end: s.end, received: s.received || 0, done: s.done })),
     error: it.error,
@@ -184,7 +197,15 @@ async function probeItem(item, opts) {
         item.segments = makeSegments(item.total, n);
       }
       item.error = null;
-      if (!noStart && item.state === 'queued' && !item.waitForQueue && (settings.autoStart || queueStarted)) {
+      if (item.scheduledAt && item.scheduledAt > Date.now()) {
+        item.state = 'scheduled';
+      } else if (item.scheduledAt) {
+        item.scheduledAt = null;
+        if (!noStart && settings.autoStart) {
+          item.state = 'running';
+          pump();
+        }
+      } else if (!noStart && item.state === 'queued' && settings.autoStart) {
         item.state = 'running';
         pump();
       }
@@ -199,45 +220,38 @@ async function probeItem(item, opts) {
 }
 
 // ---------- adding ----------
-async function addUrls(text, opts) {
-  const forceQueued = !!(opts && opts.forceQueued);
+async function addUrls(text) {
   const urls = text.split(/\r?\n|,/).map((s) => s.trim()).filter(Boolean);
   if (!urls.length) return;
   const folderInput = document.getElementById('folder-input');
-  const folder = (folderInput && folderInput.value.trim()) || effectiveDefaultFolder();
+  const typed = folderInput && folderInput.value.trim();
+  if (typed) {
+    settings.folder = typed;
+    saveSettings();
+    if (folderInput) folderInput.dataset.useredited = '';
+  }
+  const folder = typed || effectiveDefaultFolder();
+  const schedInput = document.getElementById('schedule-input');
+  let schedTs = 0;
+  if (schedInput && schedInput.value) {
+    const ts = new Date(schedInput.value).getTime();
+    if (Number.isFinite(ts) && ts > Date.now()) schedTs = ts;
+  }
   for (const url of urls) {
     const item = makeItem(url, folder);
-    if (forceQueued) {
-      item.state = 'queued';
-      item.waitForQueue = true;
+    if (schedTs) {
+      item.scheduledAt = schedTs;
+      item.state = 'scheduled';
     }
     items.push(item);
     render();
-    await probeItem(item, forceQueued ? { noStart: true } : undefined);
-    if (forceQueued) {
-      item.state = 'queued';
-      item.waitForQueue = true;
-    }
+    await probeItem(item);
     saveItems();
     render();
   }
-  if (forceQueued) {
-    queueStarted = true;
-    const anyRunning = items.some((i) => i.state === 'running');
-    if (!anyRunning) {
-      // nothing running: start queued items now (no "current" to wait for)
-      for (const it of items) {
-        if (it.state === 'queued' && it.total && it.waitForQueue) {
-          it.state = 'running';
-          it.waitForQueue = false;
-        }
-      }
-      pump();
-    }
-    // if something is running, leave waitForQueue true; auto-continue will start them when slots free
-  } else {
-    pump();
-  }
+  if (schedInput && schedTs) schedInput.value = '';
+  if (schedTs) flashStatus('Scheduled ' + (urls.length > 1 ? urls.length + ' downloads' : 'download') + ' for ' + formatWhen(schedTs));
+  pump();
 }
 
 // ---------- task management ----------
@@ -350,17 +364,7 @@ async function setPaused(item, paused) {
   render();
 }
 
-function startQueue() {
-  queueStarted = true;
-  for (const item of items) {
-    if (item.state === 'queued' && item.total) {
-      item.state = 'running';
-      item.waitForQueue = false;
-    }
-  }
-  pump();
-  render();
-}
+// startQueue removed: queue auto-continues
 
 // ---------- polling ----------
 function startPolling() {
@@ -406,13 +410,11 @@ function startPolling() {
       }
       activeCount = tasks.size;
       refreshSegments();
-      // auto-continue queue: if queueStarted and there are queued items, start them when slots available
-      if (queueStarted) {
-        for (const item of items) {
-          if (item.state === 'queued' && item.total && !item.paused) {
-            item.state = 'running';
-            item.waitForQueue = false;
-          }
+      // auto-continue queue: start queued items when slots available
+      for (const item of items) {
+        if (item.state === 'queued' && item.total && !item.paused) {
+          item.state = 'running';
+          if (item.waitForQueue) item.waitForQueue = false;
         }
       }
       await pump();
@@ -431,7 +433,13 @@ async function addRemote(url, filename) {
   const dup = items.some((i) => i.url === url && (i.state === 'running' || i.state === 'queued' || now - (i.createdAt || 0) < 15000));
   if (dup) return;
   const folderInput = document.getElementById('folder-input');
-  const folder = (folderInput && folderInput.value.trim()) || effectiveDefaultFolder();
+  const typed = folderInput && folderInput.value.trim();
+  if (typed) {
+    settings.folder = typed;
+    saveSettings();
+    if (folderInput) folderInput.dataset.useredited = '';
+  }
+  const folder = typed || effectiveDefaultFolder();
   const item = makeItem(url, folder);
   const name = filename ? sanitizeFileName(filename) : '';
   // trust the browser's name only when it looks like a real file name; a long
@@ -448,7 +456,6 @@ async function addRemote(url, filename) {
   if (item.state === 'queued' && item.total) {
     item.state = 'running';
   }
-  queueStarted = true;
   saveItems();
   pump();
   flashStatus('Caught from browser: ' + item.fileName);
@@ -476,6 +483,163 @@ function startBridgePolling() {
       busy = false;
     }
   }, 1000);
+}
+
+function startHealthPolling() {
+  const btn = document.getElementById('ext-btn');
+  if (!btn) return;
+  const check = async () => {
+    try {
+      const res = await fetch(BRIDGE_URL + '/health', { cache: 'no-store' });
+      if (!res.ok) return;
+      const h = await res.json();
+      const connected = !!(h.extension && typeof h.extension.seenAgoMs === 'number' && h.extension.seenAgoMs < 5 * 60 * 1000);
+      btn.style.display = connected ? 'none' : '';
+    } catch (e) {
+      // ignore
+    }
+  };
+  check();
+  setInterval(check, 3000);
+}
+
+// ---------- updates ----------
+let updateInfo = null;
+let updateDownloadedPath = null;
+let updateChecking = false;
+let updateDownloading = false;
+
+function setUpdateStatus(text) {
+  const el = document.getElementById('update-status');
+  if (el) el.textContent = text || '';
+}
+
+function hideUpdateBanner() {
+  const b = document.getElementById('update-banner');
+  if (b) b.classList.add('hidden');
+}
+
+function showUpdateBanner(info) {
+  const b = document.getElementById('update-banner');
+  if (!b) return;
+  const title = document.getElementById('update-title');
+  const desc = document.getElementById('update-desc');
+  const btn = document.getElementById('update-action');
+  if (title) title.textContent = 'Update available: v' + (info.latest || '?');
+  if (desc) {
+    desc.textContent = info.asset_url
+      ? 'You have v' + (info.current || '?') + '. Download and install the new installer.'
+      : 'You have v' + (info.current || '?') + '. Open the release page to download it.';
+  }
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = info.asset_url ? 'Download & install' : 'Open release page';
+  }
+  b.classList.remove('hidden');
+}
+
+async function checkForUpdates(manual) {
+  if (updateChecking) return;
+  updateChecking = true;
+  if (manual) setUpdateStatus('Checking for updates...');
+  try {
+    const info = await invoke('dm_check_update');
+    updateInfo = info;
+    if (!info || !info.available) {
+      updateDownloadedPath = null;
+      setUpdateStatus('You are up to date (v' + (info ? info.current : '?') + ').');
+      hideUpdateBanner();
+      if (manual) flashStatus('You are up to date (v' + (info ? info.current : '?') + ')');
+      return;
+    }
+    setUpdateStatus('Version ' + info.latest + ' is available (you have ' + info.current + ').');
+    showUpdateBanner(info);
+    if (manual) flashStatus('Update ' + info.latest + ' available');
+    if (settings.autoUpdate && info.asset_url && !updateDownloadedPath) {
+      downloadUpdate().catch(() => {});
+    }
+  } catch (e) {
+    setUpdateStatus('Update check failed: ' + String((e && e.message) || e));
+    if (manual) flashStatus('Update check failed');
+  } finally {
+    updateChecking = false;
+  }
+}
+
+async function downloadUpdate() {
+  if (!updateInfo || !updateInfo.asset_url) {
+    if (updateInfo && updateInfo.url) {
+      try { await invoke('dm_open_install'); } catch (e) {}
+    }
+    return null;
+  }
+  if (updateDownloadedPath) return updateDownloadedPath;
+  if (updateDownloading) return null;
+  updateDownloading = true;
+  const btn = document.getElementById('update-action');
+  const desc = document.getElementById('update-desc');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Downloading...';
+  }
+  if (desc) desc.textContent = 'Downloading ' + (updateInfo.asset_name || 'installer') + '...';
+  setUpdateStatus('Downloading update ' + (updateInfo.latest || '') + '...');
+  try {
+    updateDownloadedPath = await invoke('dm_download_update', {
+      url: updateInfo.asset_url,
+      name: updateInfo.asset_name || null,
+    });
+    setUpdateStatus('Update ' + updateInfo.latest + ' downloaded and ready to install.');
+    if (desc) desc.textContent = 'Downloaded. Click install to restart into v' + updateInfo.latest + '.';
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Install & restart';
+    }
+    flashStatus('Update downloaded');
+    render();
+    return updateDownloadedPath;
+  } catch (e) {
+    updateDownloading = false;
+    updateDownloadedPath = null;
+    if (desc) desc.textContent = 'Download failed: ' + String((e && e.message) || e);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Download & install';
+    }
+    setUpdateStatus('Update download failed: ' + String((e && e.message) || e));
+    flashStatus('Update download failed');
+    return null;
+  } finally {
+    updateDownloading = false;
+  }
+}
+
+async function installUpdate() {
+  if (!updateInfo) return;
+  if (!updateInfo.asset_url) {
+    if (updateInfo.url) window.open(updateInfo.url, '_blank');
+    return;
+  }
+  let path = updateDownloadedPath;
+  if (!path) path = await downloadUpdate();
+  if (!path) return;
+  const btn = document.getElementById('update-action');
+  const desc = document.getElementById('update-desc');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Installing...';
+  }
+  if (desc) desc.textContent = 'Launching the installer. DM will close now.';
+  try {
+    await invoke('dm_install_update', { path });
+  } catch (e) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Install & restart';
+    }
+    if (desc) desc.textContent = 'Install failed: ' + String((e && e.message) || e);
+    flashStatus('Could not launch installer');
+  }
 }
 
 // ---------- formatting ----------
@@ -510,7 +674,122 @@ function escapeHtml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-const STATE_LABELS = { queued: 'Queued', running: 'Downloading', paused: 'Paused', done: 'Done', error: 'Error' };
+const STATE_LABELS = {
+  queued: 'Queued',
+  scheduled: 'Scheduled',
+  running: 'Downloading',
+  paused: 'Paused',
+  done: 'Done',
+  error: 'Error',
+};
+
+function formatWhen(ts) {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const time = pad(d.getHours()) + ':' + pad(d.getMinutes());
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  if (sameDay) return 'today at ' + time;
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  if (d.getFullYear() === tomorrow.getFullYear() && d.getMonth() === tomorrow.getMonth() && d.getDate() === tomorrow.getDate()) {
+    return 'tomorrow at ' + time;
+  }
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' at ' + time;
+}
+
+function toLocalInput(ts) {
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+// ---------- scheduling ----------
+let scheduleItemId = null;
+
+function openScheduleModal(item) {
+  scheduleItemId = item.id;
+  const inp = document.getElementById('schedule-time');
+  if (inp) {
+    if (item.scheduledAt) inp.value = toLocalInput(item.scheduledAt);
+    else {
+      const d = new Date(Date.now() + 60 * 60 * 1000);
+      d.setSeconds(0, 0);
+      inp.value = toLocalInput(d.getTime());
+    }
+  }
+  const m = document.getElementById('schedule-modal');
+  if (m) {
+    m.classList.remove('hidden');
+    m.setAttribute('aria-hidden', 'false');
+  }
+}
+
+function closeScheduleModal() {
+  const m = document.getElementById('schedule-modal');
+  if (m) {
+    m.classList.add('hidden');
+    m.setAttribute('aria-hidden', 'true');
+  }
+  scheduleItemId = null;
+}
+
+function applySchedule(ts) {
+  const item = items.find((i) => i.id === scheduleItemId);
+  if (!item) return;
+  item.scheduledAt = ts;
+  if (ts && ts > Date.now()) {
+    if (item.state !== 'done') item.state = 'scheduled';
+  } else if (item.state === 'scheduled') {
+    item.state = item.total ? 'running' : 'queued';
+  }
+  saveItems();
+  pump();
+  render();
+  if (ts && ts > Date.now()) flashStatus('Scheduled for ' + formatWhen(ts));
+  else flashStatus('Schedule cleared');
+}
+
+function saveScheduleFromModal() {
+  const inp = document.getElementById('schedule-time');
+  const v = inp ? inp.value : '';
+  if (!v) {
+    applySchedule(null);
+    closeScheduleModal();
+    return;
+  }
+  const ts = new Date(v).getTime();
+  if (!Number.isFinite(ts)) {
+    flashStatus('Pick a valid date and time');
+    return;
+  }
+  applySchedule(ts);
+  closeScheduleModal();
+}
+
+function clearScheduleFromModal() {
+  applySchedule(null);
+  closeScheduleModal();
+}
+
+function startScheduler() {
+  setInterval(() => {
+    const now = Date.now();
+    let changed = false;
+    for (const item of items) {
+      if (item.state === 'scheduled' && item.scheduledAt && item.scheduledAt <= now) {
+        item.scheduledAt = null;
+        item.state = item.total ? 'running' : 'queued';
+        changed = true;
+      }
+    }
+    if (changed) {
+      saveItems();
+      pump();
+      render();
+    }
+  }, 1000);
+}
 
 // ---------- toast ----------
 let toastTimer = 0;
@@ -536,6 +815,7 @@ function render() {
   let html = '';
   let totalSpeed = 0;
   let queuedCount = 0;
+  let scheduledCount = 0;
   let activeItems = 0;
 
   for (const item of items) {
@@ -544,6 +824,7 @@ function render() {
     const percent = total > 0 ? Math.min(100, (received / total) * 100) : 0;
     const state = STATE_LABELS[item.state] ? item.state : 'queued';
     if (state === 'queued') queuedCount++;
+    if (state === 'scheduled') scheduledCount++;
     if (state === 'running') {
       activeItems += 1;
       totalSpeed += item.speed || 0;
@@ -562,14 +843,20 @@ function render() {
     }
 
     const actions = [];
-    if (state === 'queued') {
+    if (state === 'scheduled') {
+      actions.push('<button data-act="startnow" data-id="' + item.id + '">Start now</button>');
+      actions.push('<button data-act="schedule" data-id="' + item.id + '">Change time</button>');
+    } else if (state === 'queued') {
       actions.push('<button data-act="start" data-id="' + item.id + '">Start</button>');
+      actions.push('<button data-act="schedule" data-id="' + item.id + '">Schedule</button>');
     } else if (state === 'running') {
       actions.push('<button data-act="pause" data-id="' + item.id + '">Pause</button>');
     } else if (state === 'paused') {
       actions.push('<button data-act="resume" data-id="' + item.id + '">Resume</button>');
+      actions.push('<button data-act="schedule" data-id="' + item.id + '">Schedule</button>');
     } else if (state === 'error') {
       actions.push('<button data-act="retry" data-id="' + item.id + '">Retry</button>');
+      actions.push('<button data-act="schedule" data-id="' + item.id + '">Schedule</button>');
     }
     actions.push('<button class="danger" data-act="cancel" data-id="' + item.id + '">Remove</button>');
 
@@ -584,9 +871,16 @@ function render() {
     }
     if (item.segments.length > 1) meta.push('<span>' + item.segments.length + ' segments</span>');
     if (state === 'queued' && !settings.autoStart) meta.push('<span>press Start to begin</span>');
+    if (state === 'scheduled' && item.scheduledAt) {
+      meta.push('<span class="when">Starts ' + escapeHtml(formatWhen(item.scheduledAt)) + '</span>');
+    }
     if (state === 'error' && item.error) meta.push('<span class="err">' + escapeHtml(item.error) + '</span>');
 
-    const rowClass = 'item' + (state === 'paused' ? ' paused' : '') + (state === 'done' ? ' done' : '') + (state === 'error' ? ' error' : '');
+    const rowClass = 'item'
+      + (state === 'paused' ? ' paused' : '')
+      + (state === 'done' ? ' done' : '')
+      + (state === 'error' ? ' error' : '')
+      + (state === 'scheduled' ? ' scheduled' : '');
 
     html += '<div class="' + rowClass + '">' +
       '<div class="item-main">' +
@@ -608,9 +902,11 @@ function render() {
 
   const statActive = document.getElementById('stat-active');
   const statQueued = document.getElementById('stat-queued');
+  const statScheduled = document.getElementById('stat-scheduled');
   const statSpeed = document.getElementById('stat-speed');
   if (statActive) statActive.textContent = String(activeItems);
   if (statQueued) statQueued.textContent = String(queuedCount);
+  if (statScheduled) statScheduled.textContent = String(scheduledCount);
   if (statSpeed) statSpeed.textContent = formatSpeed(totalSpeed);
 
   list.querySelectorAll('button[data-act]').forEach((b) => {
@@ -620,8 +916,17 @@ function render() {
       if (!item) return;
       const act = b.dataset.act;
       if (act === 'start') {
+        item.scheduledAt = null;
         item.state = 'running';
         pump();
+      } else if (act === 'startnow') {
+        item.scheduledAt = null;
+        item.state = item.total ? 'running' : 'queued';
+        saveItems();
+        pump();
+      } else if (act === 'schedule') {
+        openScheduleModal(item);
+        return;
       } else if (act === 'pause') {
         setPaused(item, true);
       } else if (act === 'resume') {
@@ -673,6 +978,13 @@ function openSettings() {
   document.getElementById('set-speed').value = settings.speedLimit;
   document.getElementById('set-folder').value = settings.folder || '';
   document.getElementById('set-autostart').checked = !!settings.autoStart;
+  const chk = document.getElementById('set-check-updates');
+  if (chk) chk.checked = settings.checkUpdates !== false;
+  const aut = document.getElementById('set-auto-update');
+  if (aut) aut.checked = !!settings.autoUpdate;
+  if (updateInfo && updateInfo.available) {
+    setUpdateStatus('Version ' + updateInfo.latest + ' is available (you have ' + updateInfo.current + ').');
+  }
   const m = document.getElementById('settings-modal');
   m.classList.remove('hidden');
   m.setAttribute('aria-hidden', 'false');
@@ -685,13 +997,19 @@ function closeSettings() {
 }
 
 function saveSettingsFromForm() {
-  settings.maxTransfers = clampInt(document.getElementById('set-maxtrans').value, 1, 64, 8);
+  settings.maxTransfers = clampInt(document.getElementById('set-maxtrans').value, 1, 64, 1);
   settings.defaultSegCount = clampInt(document.getElementById('set-seg').value, 1, 32, 6);
   settings.speedLimit = Math.max(0, Number(document.getElementById('set-speed').value) || 0);
   settings.folder = document.getElementById('set-folder').value.trim();
   settings.autoStart = document.getElementById('set-autostart').checked;
+  const chk = document.getElementById('set-check-updates');
+  if (chk) settings.checkUpdates = chk.checked;
+  const aut = document.getElementById('set-auto-update');
+  if (aut) settings.autoUpdate = aut.checked;
   saveSettings();
   refreshFolderPlaceholder();
+  const fi = document.getElementById('folder-input');
+  if (fi) fi.value = settings.folder || '';
   closeSettings();
   flashStatus('Settings saved');
   pump();
@@ -704,6 +1022,10 @@ function resetSettingsForm() {
   document.getElementById('set-speed').value = DEFAULT_SETTINGS.speedLimit;
   document.getElementById('set-folder').value = '';
   document.getElementById('set-autostart').checked = DEFAULT_SETTINGS.autoStart;
+  const chk = document.getElementById('set-check-updates');
+  if (chk) chk.checked = DEFAULT_SETTINGS.checkUpdates;
+  const aut = document.getElementById('set-auto-update');
+  if (aut) aut.checked = DEFAULT_SETTINGS.autoUpdate;
 }
 
 // ---------- init ----------
@@ -715,6 +1037,22 @@ async function init() {
   }
   settings = loadSettings();
   refreshFolderPlaceholder();
+  const folderInputEl = document.getElementById('folder-input');
+  if (folderInputEl) {
+    folderInputEl.addEventListener('input', () => { folderInputEl.dataset.useredited = '1'; });
+    folderInputEl.addEventListener('change', () => {
+      settings.folder = folderInputEl.value.trim();
+      saveSettings();
+      folderInputEl.dataset.useredited = '';
+      refreshFolderPlaceholder();
+    });
+    folderInputEl.addEventListener('blur', () => {
+      settings.folder = folderInputEl.value.trim();
+      saveSettings();
+      folderInputEl.dataset.useredited = '';
+      refreshFolderPlaceholder();
+    });
+  }
 
   // restore items
   items = loadRawItems();
@@ -727,6 +1065,8 @@ async function init() {
     item.rangeOk = raw.rangeOk;
     item.segCount = raw.segCount || settings.defaultSegCount;
     item.state = raw.state || 'queued';
+    item.scheduledAt = raw.scheduledAt || null;
+    if (item.state === 'scheduled' && !item.scheduledAt) item.state = 'queued';
     item.waitForQueue = !!raw.waitForQueue;
     item.error = raw.error || null;
     item.segments = raw.segments || [];
@@ -756,22 +1096,13 @@ async function init() {
     }
   };
   document.getElementById('add-btn').addEventListener('click', triggerAdd);
-  const addQueueBtn = document.getElementById('add-queue-btn');
-  if (addQueueBtn) {
-    addQueueBtn.addEventListener('click', () => {
-      const t = urlInput.value;
-      if (t.trim()) {
-        addUrls(t, { forceQueued: true });
-        urlInput.value = '';
-      }
-    });
-  }
+  // add-queue removed
   urlInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') triggerAdd();
   });
-  document.getElementById('start-queue').addEventListener('click', startQueue);
   document.getElementById('browse-btn').addEventListener('click', () => pickFolderInto('folder-input'));
   document.getElementById('settings-btn').addEventListener('click', openSettings);
+  // About moved into Settings
   const extBtn = document.getElementById('ext-btn');
   if (extBtn) {
     extBtn.addEventListener('click', async () => {
@@ -790,12 +1121,45 @@ async function init() {
   modal.addEventListener('click', (e) => {
     if (e.target === modal) closeSettings();
   });
+
+  // schedule modal
+  const schedModal = document.getElementById('schedule-modal');
+  if (schedModal) {
+    document.getElementById('schedule-close').addEventListener('click', closeScheduleModal);
+    document.getElementById('schedule-save').addEventListener('click', saveScheduleFromModal);
+    document.getElementById('schedule-clear').addEventListener('click', clearScheduleFromModal);
+    schedModal.addEventListener('click', (e) => {
+      if (e.target === schedModal) closeScheduleModal();
+    });
+  }
+
+  // updates
+  const updateAction = document.getElementById('update-action');
+  if (updateAction) updateAction.addEventListener('click', installUpdate);
+  const updateLater = document.getElementById('update-later');
+  if (updateLater) updateLater.addEventListener('click', hideUpdateBanner);
+  const checkUpdatesBtn = document.getElementById('check-updates-btn');
+  if (checkUpdatesBtn) checkUpdatesBtn.addEventListener('click', () => checkForUpdates(true));
+  try {
+    const ver = await invoke('dm_app_version');
+    const av = document.getElementById('about-version');
+    if (av && ver) av.textContent = 'v' + ver;
+  } catch (e) {}
+
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeSettings();
+    if (e.key === 'Escape') {
+      closeSettings();
+      closeScheduleModal();
+    }
   });
 
   startPolling();
   startBridgePolling();
+  startHealthPolling();
+  startScheduler();
+  if (settings.checkUpdates !== false) {
+    setTimeout(() => checkForUpdates(false), 2000);
+  }
 
   // repair failed items that never downloaded anything (e.g. bad auto-generated name):
   // re-probe so we get the real name from Content-Disposition, but don't auto-start them
@@ -818,7 +1182,13 @@ async function init() {
     if (!item.total) continue;
     if (item.state === 'paused') continue;
     if (repaired.has(item.id)) continue;
-    if (item.state === 'queued' && settings.autoStart) {
+    if (item.state === 'scheduled') {
+      if (!item.scheduledAt || item.scheduledAt <= Date.now()) {
+        item.scheduledAt = null;
+        item.state = 'running';
+        resume = true;
+      }
+    } else if (item.state === 'queued' && settings.autoStart) {
       item.state = 'running';
       resume = true;
     } else if (item.state === 'running') {

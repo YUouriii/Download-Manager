@@ -319,6 +319,180 @@ fn dm_open_install(app: tauri::AppHandle) -> String {
     url
 }
 
+// ---------- update checker (GitHub releases) ----------
+
+const UPDATE_REPO: &str = "YUouriii/Download-Manager";
+
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    available: bool,
+    current: String,
+    latest: String,
+    url: String,
+    notes: String,
+    asset_url: Option<String>,
+    asset_name: Option<String>,
+}
+
+fn version_tuple(v: &str) -> (u64, u64, u64) {
+    let core = v.trim().trim_start_matches(['v', 'V']);
+    let core = core.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.');
+    let a = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let b = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let c = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    (a, b, c)
+}
+
+#[tauri::command]
+fn dm_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn dm_check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
+    let current = app.package_info().version.to_string();
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            UPDATE_REPO
+        ))
+        .header("User-Agent", "DM-Updater")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("network error: {}", e))?;
+    if !resp.status().is_success() {
+        if resp.status().as_u16() == 404 {
+            // no releases published yet: nothing to install
+            return Ok(UpdateInfo {
+                available: false,
+                latest: current.clone(),
+                current,
+                url: String::new(),
+                notes: String::new(),
+                asset_url: None,
+                asset_name: None,
+            });
+        }
+        return Err(format!("GitHub returned {}", resp.status()));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("bad response: {}", e))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("bad response: {}", e))?;
+    let latest = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let notes = json
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let empty = Vec::new();
+    let assets = json
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
+    let name_of = |a: &serde_json::Value| {
+        a.get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    let pick = assets
+        .iter()
+        .find(|a| name_of(a).ends_with("-setup.exe"))
+        .or_else(|| assets.iter().find(|a| name_of(a).ends_with(".exe")))
+        .or_else(|| assets.iter().find(|a| name_of(a).ends_with(".msi")));
+    let mut asset_url = None;
+    let mut asset_name = None;
+    if let Some(a) = pick {
+        asset_url = a
+            .get("browser_download_url")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        asset_name = a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+    }
+    Ok(UpdateInfo {
+        available: version_tuple(&latest) > version_tuple(&current),
+        current,
+        latest,
+        url,
+        notes,
+        asset_url,
+        asset_name,
+    })
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn dm_download_update(url: String, name: Option<String>) -> Result<String, String> {
+    if !url.starts_with("https://") {
+        return Err("update URL must be https".to_string());
+    }
+    let client = reqwest::Client::new();
+    let mut resp = client
+        .get(&url)
+        .header("User-Agent", "DM-Updater")
+        .send()
+        .await
+        .map_err(|e| format!("network error: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("download failed: HTTP {}", resp.status()));
+    }
+    let dir = std::env::temp_dir().join("dm-update");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file_name = name
+        .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
+        .unwrap_or_else(|| "DM-update.exe".to_string());
+    let path = dir.join(file_name);
+    let mut file = tokio::fs::File::create(&path)
+        .await
+        .map_err(|e| e.to_string())?;
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+    }
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn dm_install_update(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    if !std::path::Path::new(&path).exists() {
+        return Err("installer not found".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if path.to_ascii_lowercase().ends_with(".msi") {
+            std::process::Command::new("msiexec")
+                .args(["/i", &path, "/qn", "/norestart"])
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else {
+            std::process::Command::new(&path)
+                .arg("/S")
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = &path;
+    }
+    app.exit(0);
+    Ok(())
+}
+
 // ---------- local bridge for the browser extension (http://127.0.0.1:8910) ----------
 
 const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: content-type\r\nAccess-Control-Allow-Private-Network: true\r\n";
@@ -540,6 +714,10 @@ pub fn run() {
             dm_file_size,
             dm_pick_folder,
             dm_open_install,
+            dm_app_version,
+            dm_check_update,
+            dm_download_update,
+            dm_install_update,
             default_download_dir
         ])
         .run(tauri::generate_context!())

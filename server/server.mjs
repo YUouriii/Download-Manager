@@ -1,7 +1,9 @@
 // DM dev server: serves the UI from src/ and implements the same commands the
 // Tauri/Rust backend exposes, so the app runs without MSVC/WebView2.
 import http from 'node:http';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +12,21 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'src');
 const PORT = Number(process.env.DM_PORT || 8899);
 const EXT_PORT = Number(process.env.DM_EXT_PORT || 8910);
+const APP_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+const UPDATE_REPO = 'YUouriii/Download-Manager';
+
+function versionTuple(v) {
+  const core = String(v || '').trim().replace(/^v/i, '').split(/[-+]/)[0];
+  const parts = core.split('.').map((n) => parseInt(n, 10) || 0);
+  return [parts[0] || 0, parts[1] || 0, parts[2] || 0];
+}
+
+function cmpVersion(a, b) {
+  const x = versionTuple(a);
+  const y = versionTuple(b);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
 
 // items pushed here by the browser extension (GET /pending drains it)
 const pending = [];
@@ -204,6 +221,58 @@ const commands = {
       child.unref();
     } catch { /* ignore */ }
     return url;
+  },
+
+  dm_app_version() {
+    return APP_VERSION;
+  },
+
+  async dm_check_update() {
+    const res = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
+      headers: { 'user-agent': 'DM-Updater', accept: 'application/vnd.github+json' },
+    });
+    if (res.status === 404) {
+      return { available: false, current: APP_VERSION, latest: APP_VERSION, url: '', notes: '', asset_url: null, asset_name: null };
+    }
+    if (!res.ok) throw new Error(`GitHub returned ${res.status}`);
+    const rel = await res.json();
+    const latest = String(rel.tag_name || '').replace(/^v/i, '');
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const pick =
+      assets.find((a) => /-setup\.exe$/i.test(a.name)) ||
+      assets.find((a) => /\.exe$/i.test(a.name)) ||
+      assets.find((a) => /\.msi$/i.test(a.name));
+    return {
+      available: cmpVersion(latest, APP_VERSION) > 0,
+      current: APP_VERSION,
+      latest,
+      url: rel.html_url || '',
+      notes: rel.body || '',
+      asset_url: pick ? pick.browser_download_url : null,
+      asset_name: pick ? pick.name : null,
+    };
+  },
+
+  async dm_download_update({ url, name }) {
+    if (!/^https:\/\//i.test(url)) throw new Error('update URL must be https');
+    const res = await fetch(url, { headers: { 'user-agent': 'DM-Updater' }, redirect: 'follow' });
+    if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`);
+    const dir = path.join(os.tmpdir(), 'dm-update');
+    await fsp.mkdir(dir, { recursive: true });
+    const safe = name && !/[\\/]/.test(name) ? name : 'DM-update.exe';
+    const file = path.join(dir, safe);
+    await fsp.writeFile(file, Buffer.from(await res.arrayBuffer()));
+    return file;
+  },
+
+  dm_install_update({ path: p }) {
+    if (!fs.existsSync(p)) throw new Error('installer not found');
+    if (/\.msi$/i.test(p)) {
+      spawn('msiexec', ['/i', p, '/qn', '/norestart'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } else {
+      spawn(p, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    }
+    return null;
   },
 
   dm_pick_folder() {

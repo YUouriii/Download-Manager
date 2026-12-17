@@ -22,6 +22,16 @@ Everything is free, open source, no ads, no account.
   folder (with Browse), and whether new downloads start automatically. A live
   header shows active transfers, queued items and total speed; each file has
   its own per-segment progress bars, size, speed, ETA and status badge.
+- **Scheduled downloads**: set "Start at" in the add panel before adding a
+  URL, or click **Schedule** on any queued/paused/error item. The file waits
+  in the **Scheduled** state and starts automatically at that time (DM must
+  be open). Schedules survive restarts; you can start early or change the
+  time at any point.
+- **Update detector + auto-download**: DM checks GitHub Releases for a newer
+  version on startup (toggle in Settings). When one exists, a banner offers
+  **Download & install**; optionally enable **Automatically download updates**
+  to fetch the installer as soon as it is found while you still choose when
+  to install. **Check now** is also in Settings.
 - **Speed limit**: cap aggregate download speed (MB/s, 0 = unlimited).
 - **Folder picker**: the `Browse` button opens the native folder dialog, or
   type a folder by hand; empty means your `Downloads` folder.
@@ -54,6 +64,8 @@ D:\projects\dm
     src/lib.rs              Tauri commands:
                             dm_probe, dm_start_task, dm_task_progress,
                             dm_cancel_task, dm_file_size, dm_pick_folder,
+                            dm_open_install, dm_app_version, dm_check_update,
+                            dm_download_update, dm_install_update,
                             default_download_dir
                             + local bridge on 127.0.0.1:8910 for the extension
 ```

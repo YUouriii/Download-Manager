@@ -12,7 +12,7 @@
     <div id="app">
       <header class="topbar">
         <div class="brand">
-          <div class="logo">DM</div>
+          <img class="logo-img" src="assets/icon-32.png" alt="DM" />
           <div>
             <h1>Download Manager</h1>
             <p class="subtitle">segmented - queued - resumable</p>
@@ -21,17 +21,29 @@
         <div class="stats">
           <div class="stat"><span id="stat-active" class="stat-value">0</span><span class="stat-label">Active</span></div>
           <div class="stat"><span id="stat-queued" class="stat-value">0</span><span class="stat-label">Queued</span></div>
+          <div class="stat"><span id="stat-scheduled" class="stat-value">0</span><span class="stat-label">Scheduled</span></div>
           <div class="stat"><span id="stat-speed" class="stat-value">0 B/s</span><span class="stat-label">Speed</span></div>
         </div>
         <button id="ext-btn" class="btn soft" type="button" title="Add the browser extension to Brave, Chrome, Edge or Firefox">Add to browser</button>
         <button id="settings-btn" class="btn ghost" type="button">Settings</button>
       </header>
 
+      <div id="update-banner" class="update-banner hidden">
+        <div class="update-icon">&#8593;</div>
+        <div class="update-text">
+          <div class="update-title" id="update-title">Update available</div>
+          <div class="update-desc" id="update-desc"></div>
+        </div>
+        <div class="update-actions">
+          <button id="update-action" class="btn primary small" type="button">Download &amp; install</button>
+          <button id="update-later" class="btn ghost small" type="button">Later</button>
+        </div>
+      </div>
+
       <section class="panel add-panel">
         <div class="add-row">
           <input id="url-input" type="text" placeholder="Paste a URL or several (one per line)..." autocomplete="off" spellcheck="false" />
           <button id="add-btn" class="btn primary" type="button">Add</button>
-          <button id="add-queue-btn" class="btn soft" type="button" title="Add to queue without starting now">Add to queue</button>
         </div>
         <div class="add-row sub-row">
           <span class="field-label">Save to</span>
@@ -39,7 +51,11 @@
             <input id="folder-input" type="text" placeholder="Default folder" autocomplete="off" spellcheck="false" />
             <button id="browse-btn" class="btn ghost" type="button" title="Choose download folder">Browse</button>
           </div>
-          <button id="start-queue" class="btn soft" type="button">Start queue</button>
+        </div>
+        <div class="add-row sub-row">
+          <span class="field-label">Start at</span>
+          <input id="schedule-input" class="schedule-input" type="datetime-local" />
+          <span class="field-hint">Optional. Leave empty to start now.</span>
         </div>
       </section>
 
@@ -53,6 +69,26 @@
 
       <div id="toast" class="toast"></div>
 
+      <div id="schedule-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-card small" role="dialog" aria-modal="true" aria-label="Schedule download">
+          <div class="modal-head">
+            <h2>Schedule download</h2>
+            <button id="schedule-close" class="btn ghost small" type="button">Close</button>
+          </div>
+          <div class="modal-body">
+            <div class="setting-row" style="flex-direction:column;align-items:stretch;">
+              <div class="setting-title" style="margin-bottom:8px;">Start at</div>
+              <input id="schedule-time" type="datetime-local" />
+              <div class="setting-desc" style="margin-top:8px;">The file waits in the queue and starts automatically at this time. DM must be open.</div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button id="schedule-clear" class="btn ghost" type="button">Clear schedule</button>
+            <button id="schedule-save" class="btn primary" type="button">Save schedule</button>
+          </div>
+        </div>
+      </div>
+
       <div id="settings-modal" class="modal hidden" aria-hidden="true">
         <div class="modal-card" role="dialog" aria-modal="true" aria-label="Settings">
           <div class="modal-head">
@@ -65,7 +101,7 @@
                 <div class="setting-title">Max simultaneous transfers</div>
                 <div class="setting-desc">Total number of active segments across all downloads.</div>
               </div>
-              <input id="set-maxtrans" type="number" min="1" max="64" value="8" />
+              <input id="set-maxtrans" type="number" min="1" max="64" value="1" />
             </div>
             <div class="setting-row">
               <div class="setting-text">
@@ -97,6 +133,31 @@
                 <div class="setting-desc">Begin downloading as soon as a file is added (respects Max transfers).</div>
               </div>
               <label class="switch"><input id="set-autostart" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <div class="setting-title">Check for updates automatically</div>
+                <div class="setting-desc">Look for a newer release on GitHub when DM starts.</div>
+              </div>
+              <label class="switch"><input id="set-check-updates" type="checkbox" checked /><span class="slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <div class="setting-title">Automatically download updates</div>
+                <div class="setting-desc">Fetch the installer as soon as an update is found. You still choose when to install.</div>
+              </div>
+              <label class="switch"><input id="set-auto-update" type="checkbox" /><span class="slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-text">
+                <div class="setting-title">Updates</div>
+                <div class="setting-desc" id="update-status">Not checked yet</div>
+              </div>
+              <button id="check-updates-btn" class="btn ghost small" type="button">Check now</button>
+            </div>
+            <div class="setting-row" style="flex-direction:column;align-items:flex-start;">
+              <div class="setting-title">About</div>
+              <div class="setting-desc" style="margin-top:4px;">DM — Download Manager <span id="about-version">v0.2.0</span>. Segmented, resumable downloads with browser capture. Built with Tauri + Rust.</div>
             </div>
           </div>
           <div class="modal-foot">
