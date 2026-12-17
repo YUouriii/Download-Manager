@@ -77,6 +77,13 @@
       .ok-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
       .hint { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 12px 0 0; }
       .hidden { display: none !important; }
+      .inline-ico {
+        width: 14px; height: 14px; display: inline-block; vertical-align: -2px; margin: 0 1px;
+        overflow: visible; color: var(--accent-2);
+        transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), color 0.2s;
+      }
+      .inline-ico path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .inline-ico:hover { transform: rotate(360deg); color: #fff; }
       .footer { color: #6b7889; font-size: 12px; text-align: center; margin-top: 8px; line-height: 1.5; }
       kbd {
         background: #0e131a; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px;
@@ -140,7 +147,7 @@
           </div>
         </div>
 
-        <p class="hint" id="reload-hint">Already added it before? On the extensions page click the <b>reload</b> icon (↻) on the DM card to get this version. This page turns green as soon as DM hears from the extension.</p>
+        <p class="hint" id="reload-hint">Already added it before? On the extensions page click the <b>reload</b> icon <svg class="inline-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg> on the DM card to get this version. This page turns green as soon as DM hears from the extension.</p>
       </div>
 
       <div class="footer">The DM app must be running for the extension to catch downloads. If DM is closed, downloads stay in the browser.</div>

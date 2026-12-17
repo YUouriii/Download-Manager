@@ -9,7 +9,7 @@ const LS_SETTINGS = 'dm.settings.v1';
 const BRIDGE_URL = 'http://127.0.0.1:8910';
 const DEFAULT_SETTINGS = {
   maxTransfers: 1,
-  defaultSegCount: 6,
+  defaultSegCount: 8,
   speedLimit: 0,
   folder: '',
   autoStart: true,
@@ -34,7 +34,7 @@ function loadSettings() {
   }
   const s = Object.assign({}, DEFAULT_SETTINGS, raw || {});
   s.maxTransfers = clampInt(s.maxTransfers, 1, 64, 1);
-  s.defaultSegCount = clampInt(s.defaultSegCount, 1, 32, 6);
+  s.defaultSegCount = clampInt(s.defaultSegCount, 1, 32, DEFAULT_SETTINGS.defaultSegCount);
   s.speedLimit = Math.max(0, Number(s.speedLimit) || 0);
   s.folder = typeof s.folder === 'string' ? s.folder : '';
   s.autoStart = s.autoStart !== false;
@@ -262,44 +262,63 @@ function segIsBusy(itemId, segIndex) {
   return false;
 }
 
+function itemHasActiveTask(itemId) {
+  for (const t of tasks.values()) {
+    if (t.itemId === itemId) return true;
+  }
+  return false;
+}
+
+function activeItemIds() {
+  const ids = new Set();
+  for (const t of tasks.values()) ids.add(t.itemId);
+  return ids;
+}
+
 let pumping = false;
+// "Max simultaneous transfers" limits how many downloads run at once; every
+// running download is free to use all of its segments in parallel, which is
+// what actually saturates the connection.
 async function pump() {
   if (pumping) return;
   pumping = true;
   try {
-    let progress = true;
-    while (activeCount < settings.maxTransfers && progress) {
-      progress = false;
-      for (const item of items) {
-        if (activeCount >= settings.maxTransfers) break;
-        if (item.state !== 'running') continue;
-        const filePath = joinPath(item.folder, item.fileName);
-        for (let i = 0; i < item.segments.length; i++) {
-          if (activeCount >= settings.maxTransfers) break;
-          const seg = item.segments[i];
-          if (seg.done) continue;
-          const have = Math.max(0, seg.received || 0);
-          const start = seg.start + have;
-          if (start >= seg.end) {
-            seg.done = true;
-            progress = true;
-            continue;
+    const limit = Math.max(1, settings.maxTransfers || 1);
+    const activeItems = activeItemIds();
+    for (const item of items) {
+      if (item.state !== 'running') continue;
+      if (!item.total || !item.segments.length) continue;
+      const isActive = activeItems.has(item.id);
+      if (!isActive && activeItems.size >= limit) continue;
+      const filePath = joinPath(item.folder, item.fileName);
+      for (let i = 0; i < item.segments.length; i++) {
+        const seg = item.segments[i];
+        if (seg.done) continue;
+        const have = Math.max(0, seg.received || 0);
+        const start = seg.start + have;
+        if (start >= seg.end) {
+          seg.done = true;
+          continue;
+        }
+        if (segIsBusy(item.id, i)) continue;
+        try {
+          const taskId = await invoke('dm_start_task', {
+            url: item.url,
+            start,
+            end: seg.end,
+            file_path: filePath,
+            speed_limit: Math.floor(settings.speedLimit * 1024 * 1024),
+          });
+          if (item.state !== 'running') {
+            // paused or removed while the task was being created
+            invoke('dm_cancel_task', { task_id: taskId });
+            break;
           }
-          if (segIsBusy(item.id, i)) continue;
-          try {
-            const taskId = await invoke('dm_start_task', {
-              url: item.url,
-              start,
-              end: seg.end,
-              file_path: filePath,
-              speed_limit: Math.floor(settings.speedLimit * 1024 * 1024),
-            });
-            tasks.set(taskId, { itemId: item.id, segIndex: i, filePath, end: seg.end, base: have });
-            activeCount++;
-            progress = true;
-          } catch (e) {
-            console.error(e);
-          }
+          tasks.set(taskId, { itemId: item.id, segIndex: i, filePath, end: seg.end, base: have });
+          activeItems.add(item.id);
+          activeCount = tasks.size;
+        } catch (e) {
+          console.error(e);
         }
       }
     }
@@ -367,59 +386,75 @@ async function setPaused(item, paused) {
 // startQueue removed: queue auto-continues
 
 // ---------- polling ----------
+let lastSaveAt = 0;
 function startPolling() {
   let busy = false;
   setInterval(async () => {
     if (busy) return;
     busy = true;
     try {
-      for (const [taskId, task] of Array.from(tasks)) {
-        let prog = null;
-        try {
-          prog = await invoke('dm_task_progress', { task_id: taskId });
-        } catch (e) {
-          prog = null;
-        }
-        const item = items.find((i) => i.id === task.itemId);
-        const seg = item && item.segments[task.segIndex];
-        if (!prog) {
-          tasks.delete(taskId);
-          continue;
-        }
-        const got = prog.received || 0;
-        if (seg) {
-          seg.received = Math.min(seg.end - seg.start, task.base + got);
-          if (seg.received >= seg.end - seg.start) {
-            seg.done = true;
+      const hadTasks = tasks.size > 0;
+      if (hadTasks) {
+        const byId = new Map(items.map((i) => [i.id, i]));
+        for (const [taskId, task] of Array.from(tasks)) {
+          let prog = null;
+          try {
+            prog = await invoke('dm_task_progress', { task_id: taskId });
+          } catch (e) {
+            prog = null;
+          }
+          const item = byId.get(task.itemId);
+          const seg = item && item.segments[task.segIndex];
+          if (!prog) {
             tasks.delete(taskId);
             continue;
           }
-        }
-        if (prog.done) {
-          tasks.delete(taskId);
-          if (prog.error && item) {
-            item.state = 'error';
-            item.error = prog.error;
-            item.speed = 0;
-          } else if (item && got === 0) {
-            item.state = 'error';
-            item.error = 'Server returned no data';
-            item.speed = 0;
+          const got = prog.received || 0;
+          if (seg) {
+            seg.received = Math.min(seg.end - seg.start, task.base + got);
+            if (seg.received >= seg.end - seg.start) {
+              seg.done = true;
+              tasks.delete(taskId);
+              continue;
+            }
+          }
+          if (prog.done) {
+            tasks.delete(taskId);
+            if (prog.error && item) {
+              item.state = 'error';
+              item.error = prog.error;
+              item.speed = 0;
+            } else if (item && got === 0) {
+              item.state = 'error';
+              item.error = 'Server returned no data';
+              item.speed = 0;
+            }
           }
         }
+        activeCount = tasks.size;
+        refreshSegments();
       }
-      activeCount = tasks.size;
-      refreshSegments();
-      // auto-continue queue: start queued items when slots available
+      // auto-continue queue: waiting items become running; pump only gives
+      // them real tasks when a transfer slot is free
+      let promoted = false;
       for (const item of items) {
-        if (item.state === 'queued' && item.total && !item.paused) {
+        if (item.state === 'queued' && item.total && !item.paused && !item.scheduledAt) {
           item.state = 'running';
           if (item.waitForQueue) item.waitForQueue = false;
+          promoted = true;
         }
       }
-      await pump();
-      saveItems();
-      render();
+      if (hadTasks || promoted || tasks.size > 0) {
+        await pump();
+        // Persist progress at most every 1.5s while downloading (and right
+        // away when the last task finishes) to avoid hammering localStorage.
+        const now = Date.now();
+        if (tasks.size === 0 || now - lastSaveAt >= 1500) {
+          saveItems();
+          lastSaveAt = now;
+        }
+        render();
+      }
     } finally {
       busy = false;
     }
@@ -494,7 +529,8 @@ function startHealthPolling() {
       if (!res.ok) return;
       const h = await res.json();
       const connected = !!(h.extension && typeof h.extension.seenAgoMs === 'number' && h.extension.seenAgoMs < 5 * 60 * 1000);
-      btn.style.display = connected ? 'none' : '';
+      const want = connected ? 'none' : '';
+      if (btn.style.display !== want) btn.style.display = want;
     } catch (e) {
       // ignore
     }
@@ -683,6 +719,17 @@ const STATE_LABELS = {
   error: 'Error',
 };
 
+// list filter (the "Show" dropdown above the queue)
+let currentFilter = 'all';
+const FILTER_EMPTY_LABELS = {
+  running: 'downloading',
+  queued: 'queued',
+  paused: 'paused',
+  scheduled: 'scheduled',
+  done: 'completed',
+  error: 'failed',
+};
+
 function formatWhen(ts) {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return '';
@@ -810,56 +857,208 @@ function flashStatus(msg) {
 }
 
 // ---------- rendering ----------
+// Kept keyed by item id so the 500ms progress tick updates numbers in place
+// instead of rebuilding the list (which would break hover and cause flicker).
+const itemNodes = new Map();
+
+function setText(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
+function buildItemNode(item) {
+  const el = document.createElement('div');
+  el.dataset.id = item.id;
+  el.innerHTML =
+    '<div class="file-ico" aria-hidden="true"><span></span></div>' +
+    '<div class="item-main">' +
+      '<div class="item-top"><span class="item-name"></span><span class="badge"></span></div>' +
+      '<div class="segs"></div>' +
+      '<div class="item-meta"></div>' +
+    '</div>' +
+    '<div class="actions"></div>';
+  el.addEventListener('click', (ev) => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('button[data-act]') : null;
+    if (!b) return;
+    handleItemAction(b.dataset.act, el.dataset.id);
+  });
+  const refs = {
+    el,
+    ico: el.querySelector('.file-ico span'),
+    name: el.querySelector('.item-name'),
+    badge: el.querySelector('.badge'),
+    segs: el.querySelector('.segs'),
+    meta: el.querySelector('.item-meta'),
+    actions: el.querySelector('.actions'),
+    segEls: [],
+    segCount: -1,
+    actionsKey: '',
+    metaHtml: '',
+  };
+  itemNodes.set(item.id, refs);
+  return refs;
+}
+
+async function handleItemAction(act, id) {
+  const item = items.find((i) => i.id === id);
+  if (!item) return;
+  if (act === 'start') {
+    item.scheduledAt = null;
+    item.state = 'running';
+    pump();
+  } else if (act === 'startnow') {
+    item.scheduledAt = null;
+    item.state = item.total ? 'running' : 'queued';
+    saveItems();
+    pump();
+  } else if (act === 'schedule') {
+    openScheduleModal(item);
+    return;
+  } else if (act === 'pause') {
+    setPaused(item, true);
+  } else if (act === 'resume') {
+    setPaused(item, false);
+  } else if (act === 'retry') {
+    item.error = null;
+    if (itemReceived(item) === 0) {
+      // nothing downloaded yet: probe again for the real file name and size
+      item.total = null;
+      item.segments = [];
+      item.autoName = true;
+      item.state = 'queued';
+      await probeItem(item);
+    } else if (!item.segments.length) {
+      item.state = 'queued';
+      await probeItem(item);
+    } else {
+      item.state = 'running';
+      pump();
+    }
+    saveItems();
+  } else if (act === 'cancel') {
+    cancelItemTasks(item);
+    items = items.filter((i) => i.id !== id);
+    saveItems();
+  }
+  render();
+}
+
 function render() {
   const list = document.getElementById('list');
-  let html = '';
+  if (!list) return;
   let totalSpeed = 0;
   let queuedCount = 0;
   let scheduledCount = 0;
   let activeItems = 0;
+  const seen = new Set();
+  const allIds = new Set();
+  const nodes = [];
 
   for (const item of items) {
     const total = item.total || 0;
     const received = itemReceived(item);
     const percent = total > 0 ? Math.min(100, (received / total) * 100) : 0;
-    const state = STATE_LABELS[item.state] ? item.state : 'queued';
+    const rawState = STATE_LABELS[item.state] ? item.state : 'queued';
+    // a download that is not the one actually transferring is waiting in the
+    // queue, not downloading
+    const waiting = rawState === 'running' && !itemHasActiveTask(item.id);
+    const state = waiting ? 'queued' : rawState;
     if (state === 'queued') queuedCount++;
     if (state === 'scheduled') scheduledCount++;
-    if (state === 'running') {
+    if (rawState === 'running' && !waiting) {
       activeItems += 1;
       totalSpeed += item.speed || 0;
     }
+    allIds.add(item.id);
+    // header counters always cover every download; only the list is filtered
+    if (currentFilter !== 'all' && state !== currentFilter) continue;
 
-    let segsHtml = '';
+    const extMatch = /\.([A-Za-z0-9]{1,5})$/.exec(item.fileName || '');
+    const ext = extMatch ? extMatch[1].toUpperCase().slice(0, 4) : 'FILE';
+
+    let refs = itemNodes.get(item.id);
+    if (!refs) refs = buildItemNode(item);
+    seen.add(item.id);
+
+    const rowClass = 'item ' + state + (waiting ? ' waiting' : '');
+    if (refs.el.className !== rowClass) refs.el.className = rowClass;
+    setText(refs.ico, ext);
+    if (refs.name.textContent !== item.fileName) {
+      refs.name.textContent = item.fileName;
+      refs.name.title = item.fileName;
+    }
+    const badgeClass = 'badge ' + state;
+    if (refs.badge.className !== badgeClass) refs.badge.className = badgeClass;
+    setText(refs.badge, STATE_LABELS[state]);
+
+    // progress bars
+    const widths = [];
+    const titles = [];
     if (item.segments.length) {
       for (const seg of item.segments) {
         const len = seg.end - seg.start;
         const got = seg.done ? len : Math.min(seg.received || 0, len);
         const pct = len > 0 ? (got / len) * 100 : 0;
-        segsHtml += '<span class="seg" title="' + Math.round(pct) + '%"><i style="width:' + pct.toFixed(1) + '%"></i></span>';
+        widths.push(pct.toFixed(1) + '%');
+        titles.push(Math.round(pct) + '%');
       }
     } else {
-      segsHtml = '<span class="seg"><i style="width:' + percent.toFixed(1) + '%"></i></span>';
+      widths.push(percent.toFixed(1) + '%');
+      titles.push(Math.round(percent) + '%');
+    }
+    if (refs.segCount !== widths.length || refs.segs.children.length !== widths.length) {
+      refs.segs.textContent = '';
+      refs.segEls = [];
+      for (let i = 0; i < widths.length; i++) {
+        const wrap = document.createElement('span');
+        wrap.className = 'seg';
+        const bar = document.createElement('i');
+        wrap.appendChild(bar);
+        refs.segs.appendChild(wrap);
+        refs.segEls.push({ wrap, bar });
+      }
+      refs.segCount = widths.length;
+    }
+    for (let i = 0; i < widths.length; i++) {
+      const s = refs.segEls[i];
+      if (s.bar.style.width !== widths[i]) s.bar.style.width = widths[i];
+      if (s.wrap.title !== titles[i]) s.wrap.title = titles[i];
     }
 
+    // action buttons (rebuilt only when the set changes)
     const actions = [];
     if (state === 'scheduled') {
-      actions.push('<button data-act="startnow" data-id="' + item.id + '">Start now</button>');
-      actions.push('<button data-act="schedule" data-id="' + item.id + '">Change time</button>');
+      actions.push(['startnow', 'Start now', false]);
+      actions.push(['schedule', 'Change time', false]);
+    } else if (waiting) {
+      actions.push(['pause', 'Pause', false]);
     } else if (state === 'queued') {
-      actions.push('<button data-act="start" data-id="' + item.id + '">Start</button>');
-      actions.push('<button data-act="schedule" data-id="' + item.id + '">Schedule</button>');
+      actions.push(['start', 'Start', false]);
+      actions.push(['schedule', 'Schedule', false]);
     } else if (state === 'running') {
-      actions.push('<button data-act="pause" data-id="' + item.id + '">Pause</button>');
+      actions.push(['pause', 'Pause', false]);
     } else if (state === 'paused') {
-      actions.push('<button data-act="resume" data-id="' + item.id + '">Resume</button>');
-      actions.push('<button data-act="schedule" data-id="' + item.id + '">Schedule</button>');
+      actions.push(['resume', 'Resume', false]);
+      actions.push(['schedule', 'Schedule', false]);
     } else if (state === 'error') {
-      actions.push('<button data-act="retry" data-id="' + item.id + '">Retry</button>');
-      actions.push('<button data-act="schedule" data-id="' + item.id + '">Schedule</button>');
+      actions.push(['retry', 'Retry', false]);
+      actions.push(['schedule', 'Schedule', false]);
     }
-    actions.push('<button class="danger" data-act="cancel" data-id="' + item.id + '">Remove</button>');
+    actions.push(['cancel', 'Remove', true]);
+    const actionsKey = actions.map((a) => a[0]).join(',');
+    if (refs.actionsKey !== actionsKey) {
+      refs.actions.textContent = '';
+      for (const [act, label, danger] of actions) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.act = act;
+        if (danger) b.className = 'danger';
+        b.textContent = label;
+        refs.actions.appendChild(b);
+      }
+      refs.actionsKey = actionsKey;
+    }
 
+    // meta line (html rebuilt only when its text changes)
     const meta = [];
     meta.push('<span class="strong">' + Math.round(percent) + '%</span>');
     if (total > 0) meta.push('<span>' + formatBytes(received) + ' / ' + formatBytes(total) + '</span>');
@@ -870,92 +1069,56 @@ function render() {
       }
     }
     if (item.segments.length > 1) meta.push('<span>' + item.segments.length + ' segments</span>');
-    if (state === 'queued' && !settings.autoStart) meta.push('<span>press Start to begin</span>');
+    if (waiting) meta.push('<span class="waiting-note">Waiting for a free transfer slot</span>');
+    else if (state === 'queued' && !settings.autoStart) meta.push('<span>press Start to begin</span>');
     if (state === 'scheduled' && item.scheduledAt) {
       meta.push('<span class="when">Starts ' + escapeHtml(formatWhen(item.scheduledAt)) + '</span>');
     }
     if (state === 'error' && item.error) meta.push('<span class="err">' + escapeHtml(item.error) + '</span>');
+    const metaHtml = meta.join('');
+    if (refs.metaHtml !== metaHtml) {
+      refs.metaHtml = metaHtml;
+      refs.meta.innerHTML = metaHtml;
+    }
 
-    const rowClass = 'item'
-      + (state === 'paused' ? ' paused' : '')
-      + (state === 'done' ? ' done' : '')
-      + (state === 'error' ? ' error' : '')
-      + (state === 'scheduled' ? ' scheduled' : '');
-
-    html += '<div class="' + rowClass + '">' +
-      '<div class="item-main">' +
-      '<div class="item-top">' +
-      '<span class="item-name" title="' + escapeHtml(item.fileName) + '">' + escapeHtml(item.fileName) + '</span>' +
-      '<span class="badge ' + state + '">' + STATE_LABELS[state] + '</span>' +
-      '</div>' +
-      '<div class="segs">' + segsHtml + '</div>' +
-      '<div class="item-meta">' + meta.join('') + '</div>' +
-      '</div>' +
-      '<div class="actions">' + actions.join('') + '</div>' +
-      '</div>';
+    nodes.push(refs.el);
   }
 
-  list.innerHTML = html;
+  // keep DOM order in sync without touching nodes that are already in place
+  for (let i = 0; i < nodes.length; i++) {
+    const current = list.children[i];
+    if (current !== nodes[i]) list.insertBefore(nodes[i], current || null);
+  }
+  while (list.children.length > nodes.length) list.removeChild(list.lastElementChild);
+  for (const id of Array.from(itemNodes.keys())) {
+    if (!allIds.has(id)) itemNodes.delete(id);
+  }
 
   const empty = document.getElementById('empty');
-  if (empty) empty.style.display = items.length ? 'none' : '';
+  if (empty) {
+    const display = items.length ? 'none' : '';
+    if (empty.style.display !== display) empty.style.display = display;
+  }
 
-  const statActive = document.getElementById('stat-active');
-  const statQueued = document.getElementById('stat-queued');
-  const statScheduled = document.getElementById('stat-scheduled');
-  const statSpeed = document.getElementById('stat-speed');
-  if (statActive) statActive.textContent = String(activeItems);
-  if (statQueued) statQueued.textContent = String(queuedCount);
-  if (statScheduled) statScheduled.textContent = String(scheduledCount);
-  if (statSpeed) statSpeed.textContent = formatSpeed(totalSpeed);
+  // shown when there are downloads but none match the active filter
+  const filterEmpty = document.getElementById('filter-empty');
+  if (filterEmpty) {
+    const show = items.length > 0 && nodes.length === 0;
+    if (show === filterEmpty.classList.contains('hidden')) {
+      filterEmpty.classList.toggle('hidden', !show);
+    }
+    if (show) {
+      setText(
+        document.getElementById('filter-empty-text'),
+        'No ' + (FILTER_EMPTY_LABELS[currentFilter] || currentFilter) + ' downloads right now.'
+      );
+    }
+  }
 
-  list.querySelectorAll('button[data-act]').forEach((b) => {
-    b.addEventListener('click', async () => {
-      const id = b.dataset.id;
-      const item = items.find((i) => i.id === id);
-      if (!item) return;
-      const act = b.dataset.act;
-      if (act === 'start') {
-        item.scheduledAt = null;
-        item.state = 'running';
-        pump();
-      } else if (act === 'startnow') {
-        item.scheduledAt = null;
-        item.state = item.total ? 'running' : 'queued';
-        saveItems();
-        pump();
-      } else if (act === 'schedule') {
-        openScheduleModal(item);
-        return;
-      } else if (act === 'pause') {
-        setPaused(item, true);
-      } else if (act === 'resume') {
-        setPaused(item, false);
-      } else if (act === 'retry') {
-        item.error = null;
-        if (itemReceived(item) === 0) {
-          // nothing downloaded yet: probe again for the real file name and size
-          item.total = null;
-          item.segments = [];
-          item.autoName = true;
-          item.state = 'queued';
-          await probeItem(item);
-        } else if (!item.segments.length) {
-          item.state = 'queued';
-          await probeItem(item);
-        } else {
-          item.state = 'running';
-          pump();
-        }
-        saveItems();
-      } else if (act === 'cancel') {
-        cancelItemTasks(item);
-        items = items.filter((i) => i.id !== id);
-        saveItems();
-      }
-      render();
-    });
-  });
+  setText(document.getElementById('stat-active'), String(activeItems));
+  setText(document.getElementById('stat-queued'), String(queuedCount));
+  setText(document.getElementById('stat-scheduled'), String(scheduledCount));
+  setText(document.getElementById('stat-speed'), formatSpeed(totalSpeed));
 }
 
 // ---------- folder picker ----------
@@ -1132,6 +1295,59 @@ async function init() {
       if (e.target === schedModal) closeScheduleModal();
     });
   }
+
+  // queue filter dropdown + custom chevron state
+  const filterSelect = document.getElementById('filter-select');
+  if (filterSelect) {
+    const selectWrap = filterSelect.closest('.select-wrap');
+    const setOpen = (open) => {
+      if (selectWrap) selectWrap.classList.toggle('open', open);
+    };
+    filterSelect.addEventListener('mousedown', () => setOpen(true));
+    filterSelect.addEventListener('touchstart', () => setOpen(true), { passive: true });
+    filterSelect.addEventListener('keydown', (e) => {
+      if (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') setOpen(true);
+      else if (e.key === 'Escape' || e.key === 'Tab') setOpen(false);
+    });
+    filterSelect.addEventListener('keyup', (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    });
+    filterSelect.addEventListener('change', () => {
+      currentFilter = filterSelect.value || 'all';
+      setOpen(false);
+      render();
+    });
+    filterSelect.addEventListener('blur', () => setOpen(false));
+    const clearFilter = document.getElementById('filter-clear');
+    if (clearFilter) {
+      clearFilter.addEventListener('click', () => {
+        currentFilter = 'all';
+        filterSelect.value = 'all';
+        setOpen(false);
+        render();
+      });
+    }
+  }
+
+  // number steppers in Settings (custom chevron buttons replace native spinners)
+  document.querySelectorAll('.num-stepper').forEach((wrap) => {
+    const input = wrap.querySelector('input[type="number"]');
+    if (!input) return;
+    const min = input.min !== '' ? Number(input.min) : -Infinity;
+    const max = input.max !== '' ? Number(input.max) : Infinity;
+    const step = Number(input.step) || 1;
+    const decimals = (String(step).split('.')[1] || '').length;
+    wrap.querySelectorAll('.step-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const dir = btn.dataset.step === 'down' ? -1 : 1;
+        const cur = Number(input.value) || 0;
+        let next = Math.min(max, Math.max(min, cur + dir * step));
+        next = Number(next.toFixed(decimals));
+        input.value = String(next);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    });
+  });
 
   // updates
   const updateAction = document.getElementById('update-action');

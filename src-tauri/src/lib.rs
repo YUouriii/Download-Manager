@@ -15,6 +15,22 @@ static TASKS: LazyLock<Mutex<HashMap<String, TaskHandle>>> = LazyLock::new(|| Mu
 
 const BRIDGE_ADDR: &str = "127.0.0.1:8910";
 
+// One shared HTTP client for everything: reuses connections and TLS sessions
+// across range segments and downloads instead of building a fresh client (and
+// fresh connection pool) per request. HTTP/1.1 is forced so parallel range
+// segments get their own TCP connections instead of sharing one multiplexed
+// HTTP/2 connection, which is faster for large range downloads.
+static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .http1_only()
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(64)
+        .pool_idle_timeout(std::time::Duration::from_secs(300))
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct PendingItem {
     url: String,
@@ -112,8 +128,7 @@ struct TaskProgress {
 
 #[tauri::command]
 async fn dm_probe(url: String) -> ProbeResult {
-    let client = reqwest::Client::new();
-    match client
+    match HTTP
         .get(&url)
         .header("Range", "bytes=0-0")
         .send()
@@ -176,8 +191,7 @@ async fn dm_start_task(
             }
         };
 
-        let client = reqwest::Client::new();
-        let mut resp = match client
+        let mut resp = match HTTP
             .get(&url)
             .header("Range", format!("bytes={}-{}", start, end.saturating_sub(1)))
             .send()
@@ -214,34 +228,56 @@ async fn dm_start_task(
             done_bg.store(true, Ordering::Relaxed);
             return;
         }
+        // Batch small network chunks into 64 KB writes: each write to a
+        // tokio::fs::File hops to the blocking pool, so fewer, bigger writes
+        // cut CPU overhead. Progress is only published after bytes are on
+        // disk, so pausing/aborting never skips unwritten bytes.
+        const WRITE_BUF: usize = 64 * 1024;
+        let mut pending: Vec<u8> = Vec::with_capacity(WRITE_BUF);
         let start_time = std::time::Instant::now();
         let mut written: u64 = 0;
+        let mut io_failed = false;
         loop {
             match resp.chunk().await {
                 Ok(Some(chunk)) => {
                     let n = chunk.len() as u64;
                     if speed_limit > 0 {
                         let target = start_time
-                            + std::time::Duration::from_secs_f64((written + n) as f64 / (speed_limit as f64));
+                            + std::time::Duration::from_secs_f64(
+                                (written + pending.len() as u64 + n) as f64 / (speed_limit as f64),
+                            );
                         let now = std::time::Instant::now();
                         if target > now {
                             tokio::time::sleep(target - now).await;
                         }
                     }
-                    if let Err(e) = file.write_all(&chunk).await {
-                        fail(format!("write failed: {}", e));
-                        break;
+                    pending.extend_from_slice(&chunk);
+                    if pending.len() >= WRITE_BUF {
+                        if let Err(e) = file.write_all(&pending).await {
+                            fail(format!("write failed: {}", e));
+                            io_failed = true;
+                            break;
+                        }
+                        written += pending.len() as u64;
+                        pending.clear();
+                        received_bg.store(written, Ordering::Relaxed);
                     }
-                    written += n;
-                    received_bg.store(written, Ordering::Relaxed);
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    if written < end.saturating_sub(start) {
+                    if written + (pending.len() as u64) < end.saturating_sub(start) {
                         fail(format!("stream error: {}", e));
                     }
                     break;
                 }
+            }
+        }
+        if !io_failed && !pending.is_empty() {
+            if let Err(e) = file.write_all(&pending).await {
+                fail(format!("write failed: {}", e));
+            } else {
+                written += pending.len() as u64;
+                received_bg.store(written, Ordering::Relaxed);
             }
         }
         done_bg.store(true, Ordering::Relaxed);
@@ -258,15 +294,21 @@ async fn dm_start_task(
 
 #[tauri::command(rename_all = "snake_case")]
 fn dm_task_progress(task_id: String) -> TaskProgress {
-    let tasks = TASKS.lock().unwrap();
-    match tasks.get(&task_id) {
+    let mut tasks = TASKS.lock().unwrap();
+    let progress = match tasks.get(&task_id) {
         Some(t) => TaskProgress {
             received: t.received.load(Ordering::Relaxed),
             done: t.done.load(Ordering::Relaxed),
             error: t.error.lock().unwrap().clone(),
         },
         None => TaskProgress { received: 0, done: true, error: None },
+    };
+    // Finished tasks are never queried again by the UI: drop the handle so the
+    // registry does not grow for the lifetime of the app.
+    if progress.done {
+        tasks.remove(&task_id);
     }
+    progress
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -352,8 +394,7 @@ fn dm_app_version() -> String {
 #[tauri::command]
 async fn dm_check_update(app: tauri::AppHandle) -> Result<UpdateInfo, String> {
     let current = app.package_info().version.to_string();
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = HTTP
         .get(format!(
             "https://api.github.com/repos/{}/releases/latest",
             UPDATE_REPO
@@ -441,8 +482,7 @@ async fn dm_download_update(url: String, name: Option<String>) -> Result<String,
     if !url.starts_with("https://") {
         return Err("update URL must be https".to_string());
     }
-    let client = reqwest::Client::new();
-    let mut resp = client
+    let mut resp = HTTP
         .get(&url)
         .header("User-Agent", "DM-Updater")
         .send()
@@ -694,7 +734,10 @@ fn start_bridge() {
         };
         for stream in listener.incoming() {
             if let Ok(mut stream) = stream {
-                std::thread::spawn(move || handle_bridge(&mut stream));
+                // short-lived handles: a small stack keeps idle RAM low
+                let _ = std::thread::Builder::new()
+                    .stack_size(128 * 1024)
+                    .spawn(move || handle_bridge(&mut stream));
             }
         }
     });

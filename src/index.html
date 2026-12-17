@@ -29,7 +29,9 @@
       </header>
 
       <div id="update-banner" class="update-banner hidden">
-        <div class="update-icon">&#8593;</div>
+        <div class="update-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 19V5.5"/><path d="M6.75 10.75 12 5.5l5.25 5.25"/></svg>
+        </div>
         <div class="update-text">
           <div class="update-title" id="update-title">Update available</div>
           <div class="update-desc" id="update-desc"></div>
@@ -59,10 +61,34 @@
         </div>
       </section>
 
+      <div class="list-bar">
+        <span class="list-heading">Downloads</span>
+        <div class="filter-field">
+          <span class="filter-label">Show</span>
+          <span class="select-wrap">
+            <select id="filter-select" aria-label="Filter downloads">
+              <option value="all">All downloads</option>
+              <option value="running">Downloading</option>
+              <option value="queued">Queued</option>
+              <option value="paused">Paused</option>
+              <option value="scheduled">Scheduled</option>
+              <option value="done">Done</option>
+              <option value="error">Failed</option>
+            </select>
+            <svg class="select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.75 6.25 8 10.25l4.25-4"/></svg>
+          </span>
+        </div>
+      </div>
+
       <div id="list" class="list"></div>
 
+      <div id="filter-empty" class="filter-empty hidden">
+        <div id="filter-empty-text">No downloads match this filter.</div>
+        <button id="filter-clear" class="btn ghost small" type="button">Show all downloads</button>
+      </div>
+
       <div id="empty" class="empty">
-        <div class="empty-badge">DM</div>
+        <div class="empty-badge"><img src="assets/icon-32.png" alt="DM" /></div>
         <div class="empty-title">No downloads yet</div>
         <div class="empty-sub">Paste a link above and press Add. Downloads you click in your browser (with the DM extension) show up here automatically.</div>
       </div>
@@ -99,23 +125,41 @@
             <div class="setting-row">
               <div class="setting-text">
                 <div class="setting-title">Max simultaneous transfers</div>
-                <div class="setting-desc">Total number of active segments across all downloads.</div>
+                <div class="setting-desc">How many downloads run at the same time. Each download uses all of its segments in parallel.</div>
               </div>
-              <input id="set-maxtrans" type="number" min="1" max="64" value="1" />
+              <div class="num-stepper">
+                <input id="set-maxtrans" type="number" min="1" max="64" step="1" value="1" />
+                <div class="stepper-btns">
+                  <button type="button" class="step-btn" data-step="up" tabindex="-1" aria-label="Increase"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 6.25 5 3.75l2.5 2.5"/></svg></button>
+                  <button type="button" class="step-btn" data-step="down" tabindex="-1" aria-label="Decrease"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.75 5 6.25l2.5-2.5"/></svg></button>
+                </div>
+              </div>
             </div>
             <div class="setting-row">
               <div class="setting-text">
                 <div class="setting-title">Segments per file</div>
-                <div class="setting-desc">Each file is split into this many parallel parts (1-32) when the server supports it.</div>
+                <div class="setting-desc">Each file is split into this many parallel parts (1-32) when the server supports it. More segments can mean faster downloads.</div>
               </div>
-              <input id="set-seg" type="number" min="1" max="32" value="6" />
+              <div class="num-stepper">
+                <input id="set-seg" type="number" min="1" max="32" step="1" value="8" />
+                <div class="stepper-btns">
+                  <button type="button" class="step-btn" data-step="up" tabindex="-1" aria-label="Increase"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 6.25 5 3.75l2.5 2.5"/></svg></button>
+                  <button type="button" class="step-btn" data-step="down" tabindex="-1" aria-label="Decrease"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.75 5 6.25l2.5-2.5"/></svg></button>
+                </div>
+              </div>
             </div>
             <div class="setting-row">
               <div class="setting-text">
                 <div class="setting-title">Speed limit (MB/s)</div>
                 <div class="setting-desc">0 means unlimited.</div>
               </div>
-              <input id="set-speed" type="number" min="0" step="0.1" value="0" />
+              <div class="num-stepper">
+                <input id="set-speed" type="number" min="0" step="0.1" value="0" />
+                <div class="stepper-btns">
+                  <button type="button" class="step-btn" data-step="up" tabindex="-1" aria-label="Increase"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 6.25 5 3.75l2.5 2.5"/></svg></button>
+                  <button type="button" class="step-btn" data-step="down" tabindex="-1" aria-label="Decrease"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.75 5 6.25l2.5-2.5"/></svg></button>
+                </div>
+              </div>
             </div>
             <div class="setting-row">
               <div class="setting-text">
@@ -157,7 +201,7 @@
             </div>
             <div class="setting-row" style="flex-direction:column;align-items:flex-start;">
               <div class="setting-title">About</div>
-              <div class="setting-desc" style="margin-top:4px;">DM — Download Manager <span id="about-version">v0.2.0</span>. Segmented, resumable downloads with browser capture. Built with Tauri + Rust.</div>
+              <div class="setting-desc" style="margin-top:4px;">DM — Download Manager <span id="about-version">v0.2.1</span>. Segmented, resumable downloads with browser capture. Built with Tauri + Rust.</div>
             </div>
           </div>
           <div class="modal-foot">

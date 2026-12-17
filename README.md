@@ -9,19 +9,26 @@ Everything is free, open source, no ads, no account.
 
 ## Features
 
-- **Segmented downloads**: each file is split into N parts (default 6, max 32)
-  and fetched concurrently via HTTP `Range` requests.
-- **Queue**: downloads start in order; a global cap limits simultaneous
-  transfers ("Max transfers").
+- **Segmented downloads**: each file is split into N parts (default 8, max 32)
+  and fetched concurrently over HTTP `Range` requests using pooled keep-alive
+  connections.
+- **Queue**: downloads start in order and "Max simultaneous transfers"
+  (default 1) limits how many downloads run at once. Every active download
+  uses all of its segments in parallel; waiting downloads show as **Queued**
+  and start automatically when a slot frees up.
+- **Filter downloads**: a "Show" dropdown above the list filters by
+  Downloading, Queued, Paused, Scheduled, Done or Failed.
 - **Pause / resume**: pausing cancels in-flight transfers; the partial file
   is kept and the remaining byte ranges are re-fetched on resume.
 - **Resume after restart**: items and completed segments are restored from
   `localStorage`; incomplete segments continue from the file size.
 - **Settings dialog**: click **Settings** in the header to change max
-  simultaneous transfers, segments per file, speed limit, default download
-  folder (with Browse), and whether new downloads start automatically. A live
-  header shows active transfers, queued items and total speed; each file has
-  its own per-segment progress bars, size, speed, ETA and status badge.
+  simultaneous downloads, segments per file, speed limit, default download
+  folder (with Browse), auto-start, and update checking / auto-download. A
+  live header shows active downloads, queued and scheduled items and total
+  speed; each file has its own per-segment progress bars, size, speed, ETA
+  and status badge. The list updates in place so hover and focus are never
+  interrupted.
 - **Scheduled downloads**: set "Start at" in the add panel before adding a
   URL, or click **Schedule** on any queued/paused/error item. The file waits
   in the **Scheduled** state and starts automatically at that time (DM must
@@ -141,21 +148,23 @@ queues all of them in DM.
 
 1. Add one or more URLs (one per line, or comma separated).
 2. The app probes each URL for size and Range support, then splits the file
-   into `Default segments` parts.
-3. "Start queue" (or the Start button on a row) begins the downloads in
-   order, respecting "Max transfers".
-4. Each running segment reports its received byte count; completed
-   segments are never re-downloaded, and pause/resume continues from the
-   last known offset of every segment.
+   into `Segments per file` parts.
+3. New downloads start automatically (when **Auto-start** is on) in order,
+   respecting **Max simultaneous transfers**; extra downloads wait as
+   **Queued** until a slot opens. You can also Start, Pause, Resume, Retry,
+   Schedule or Remove any row.
+4. Each running segment reports its received byte count once the bytes are
+   written to disk; completed segments are never re-downloaded, and
+   pause/resume continues from the last written offset of every segment.
 
 ## Settings (persisted in localStorage)
 
-- Max transfers (default 8)
-- Default segments per file (default 6)
+- Max simultaneous transfers (default 1)
+- Segments per file (default 8)
 - Speed limit in MB/s (0 = unlimited)
+- Auto-start new downloads (default on)
+- Check for updates automatically (default on)
+- Automatically download updates (default off)
 
 A custom folder can be typed in the Folder field; otherwise the default is
 your `Downloads` folder.
-
-
-<!-- signed commit test -->
